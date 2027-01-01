@@ -14,10 +14,12 @@ window.__ModuleLoader__.load({
     const IconTrash = primitives.IconTrashOutlineRegular ?? primitives.IconTrashOutline16
 
     const LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']
-    const NON_OFF_LEVELS = LEVELS.filter(level => level !== 'off')
+    const GEMINI_API = 'google-generative-ai'
+    const GEMINI_LEVELS = ['minimal', 'low', 'medium', 'high', 'xhigh']
     const DISCOVERY_PATH = '/dsh-custom-provider-settings/discover-models'
     const THINKING_FORMATS = [
-      'openai', 'deepseek', 'openrouter', 'together', 'zai', 'qwen', 'string-thinking', 'ant-ling',
+      'openai', 'deepseek', 'openrouter', 'together', 'baseten', 'zai', 'qwen',
+      'chat-template', 'qwen-chat-template', 'string-thinking', 'ant-ling',
     ]
     const DEVELOPER_ROLE_APIS = new Set([
       'openai-completions',
@@ -77,6 +79,7 @@ window.__ModuleLoader__.load({
       validationUserAgentDuplicate: '其他请求头中不能再次填写 User-Agent。',
       validationNoLevel: '至少选择一个非 off 等级。',
       validationWire: '已启用等级必须填写传输值。',
+      validationGemini: 'Gemini 仅支持 minimal、low、medium、high 和 xhigh，传输值必须与等级同名。请选择预设重新配置。',
       validationDefault: '默认等级必须被该 Provider 的全部模型支持。',
     }
 
@@ -123,6 +126,7 @@ window.__ModuleLoader__.load({
       validationUserAgentDuplicate: 'Do not add User-Agent again under other headers.',
       validationNoLevel: 'Select at least one non-off level.',
       validationWire: 'Every enabled level needs a wire value.',
+      validationGemini: 'Gemini accepts only minimal, low, medium, high and xhigh with matching wire values. Choose a preset to reset the mapping.',
       validationDefault: 'The default level must be supported by every model in this provider.',
     }
 
@@ -197,54 +201,45 @@ window.__ModuleLoader__.load({
       return undefined
     }
 
-    function providerDrafts(view) {
-      const effectiveProviders = objectOf(objectOf(view && view.value).providers)
-      const userProviders = objectOf(objectOf(view && view.user).providers)
-      const providers = []
-      for (const [id, userUnknown] of Object.entries(userProviders)) {
-        const user = objectOf(userUnknown)
-        const effective = objectOf(effectiveProviders[id])
-        const models = (Array.isArray(user.models) ? user.models : [])
-          .filter(model => typeof objectOf(model).id === 'string')
-          .map(modelState)
-        const defaultEffort = typeof user.reasoning === 'string'
-          ? user.reasoning
-          : typeof effective.reasoning === 'string' ? effective.reasoning : ''
-        const userCompat = objectOf(user.compat)
-        const effectiveCompat = objectOf(effective.compat)
-        const thinkingFormat = typeof userCompat.thinkingFormat === 'string'
-          ? userCompat.thinkingFormat
-          : typeof effectiveCompat.thinkingFormat === 'string' ? effectiveCompat.thinkingFormat : ''
-        const supportsDeveloperRole = typeof userCompat.supportsDeveloperRole === 'boolean'
-          ? userCompat.supportsDeveloperRole
-          : effectiveCompat.supportsDeveloperRole
-        const { userAgent, otherHeaders } = headerState(user.headers)
-        providers.push({
-          id,
-          name: typeof effective.displayName === 'string' && effective.displayName.length > 0
-            ? effective.displayName : id,
-          api: typeof effective.api === 'string' ? effective.api : '',
-          defaultEffort,
-          thinkingFormat,
-          systemRole: supportsDeveloperRole === false,
-          userAgent,
-          headers: otherHeaders,
-          models,
-        })
-      }
-      return providers
+    // Harness 0.4 also exposes standalone pi-ai profiles at the root of their own settings row.
+    function profileAt(layer, path) {
+      return objectOf(path.reduce((value, key) => value?.[key], layer))
     }
 
-    function supportedLevels(model) {
+    function providerDraft(view, id, path = ['providers', id]) {
+      const user = profileAt(view.user, path)
+      const effective = profileAt(view.value, path)
+      const rawModels = Array.isArray(user.models) ? user.models
+        : Array.isArray(effective.models) ? effective.models : []
+      const compat = { ...objectOf(effective.compat), ...objectOf(user.compat) }
+      const { userAgent, otherHeaders } = headerState(user.headers)
+      return {
+        id,
+        name: effective.displayName || id,
+        api: effective.api ?? '',
+        defaultEffort: user.reasoning ?? effective.reasoning ?? '',
+        thinkingFormat: compat.thinkingFormat ?? '',
+        systemRole: compat.supportsDeveloperRole === false,
+        userAgent,
+        headers: otherHeaders,
+        models: rawModels.filter(model => typeof model?.id === 'string').map(modelState),
+      }
+    }
+
+    function protocolLevels(api) {
+      return api === GEMINI_API ? GEMINI_LEVELS : LEVELS
+    }
+
+    function supportedLevels(model, api) {
       if (model.mode !== 'custom') return []
-      return LEVELS.filter(level => Object.prototype.hasOwnProperty.call(model.efforts, level))
+      return protocolLevels(api).filter(level => Object.prototype.hasOwnProperty.call(model.efforts, level))
     }
 
     function commonLevels(provider) {
       if (provider.models.length === 0) return []
-      let common = supportedLevels(provider.models[0])
+      let common = supportedLevels(provider.models[0], provider.api)
       for (const model of provider.models.slice(1)) {
-        const current = new Set(supportedLevels(model))
+        const current = new Set(supportedLevels(model, provider.api))
         common = common.filter(level => current.has(level))
       }
       return common
@@ -254,8 +249,11 @@ window.__ModuleLoader__.load({
       const headerError = validateHeaderDraft(provider)
       if (headerError !== undefined) return headerError
       for (const model of provider.models) {
-        if (model.mode !== 'custom') continue
-        const selected = supportedLevels(model)
+        if (!model.editedReasoning || model.mode !== 'custom') continue
+        if (provider.api === GEMINI_API && Object.entries(model.efforts).some(([level, wire]) => (
+          !GEMINI_LEVELS.includes(level) || wire !== level
+        ))) return { model: model.id, key: 'validationGemini' }
+        const selected = supportedLevels(model, provider.api)
         if (!selected.some(level => level !== 'off')) return { model: model.id, key: 'validationNoLevel' }
         for (const level of selected) {
           if (level === 'off') continue
@@ -265,7 +263,7 @@ window.__ModuleLoader__.load({
           }
         }
       }
-      if (provider.defaultEffort && !commonLevels(provider).includes(provider.defaultEffort)) {
+      if (provider.editedDefaultEffort && provider.defaultEffort && !commonLevels(provider).includes(provider.defaultEffort)) {
         return { key: 'validationDefault' }
       }
       return undefined
@@ -296,8 +294,11 @@ window.__ModuleLoader__.load({
           }
         }),
       }
-      const common = commonLevels(next)
-      if (next.defaultEffort && !common.includes(next.defaultEffort)) next.defaultEffort = ''
+      if (next.defaultEffort && next.models.some(model => model.editedReasoning)
+        && !commonLevels(next).includes(next.defaultEffort)) {
+        next.defaultEffort = ''
+        next.editedDefaultEffort = true
+      }
       return next
     }
 
@@ -327,7 +328,7 @@ window.__ModuleLoader__.load({
     }
 
     function HeaderEditor({ provider, t, writable, busy, updateProvider }) {
-      const updateHeaders = headers => updateProvider(provider.id, current => ({ ...current, headers }))
+      const updateHeaders = headers => updateProvider(provider.id, current => ({ ...current, headers, editedHeaders: true }))
       return h('section', { className: 'dsh-mrs-band' },
         h('h4', null, t('headers')),
         h(UserAgentField, {
@@ -335,7 +336,7 @@ window.__ModuleLoader__.load({
           t,
           disabled: !writable || busy,
           onValueChange: value => updateProvider(provider.id, current => ({
-            ...current, userAgent: value,
+            ...current, userAgent: value, editedHeaders: true,
           })),
         }),
         h('div', { className: 'dsh-mrs-subhead' },
@@ -437,7 +438,8 @@ window.__ModuleLoader__.load({
     }
 
     function ModelEditor({ provider, model, t, writable, busy, updateProvider }) {
-      const selected = new Set(supportedLevels(model))
+      const levels = protocolLevels(provider.api)
+      const selected = new Set(supportedLevels(model, provider.api))
       const updateModel = update => updateProvider(provider.id, current => patchModel(current, model.id, update))
       const setPreset = efforts => updateModel(item => ({ ...item, mode: 'custom', efforts }))
       return h('div', { className: 'dsh-mrs-model' },
@@ -483,10 +485,10 @@ window.__ModuleLoader__.load({
             }, t('commonPreset')),
             h(Button, {
               variant: 'outline', size: 'sm', disabled: !writable || busy,
-              onClick: () => setPreset(Object.fromEntries(NON_OFF_LEVELS.map(level => [level, level]))),
+              onClick: () => setPreset(Object.fromEntries(levels.filter(level => level !== 'off').map(level => [level, level]))),
             }, t('fullPreset'))),
           h('div', { className: 'dsh-mrs-levels' },
-            LEVELS.map(level => h('div', {
+            levels.map(level => h('div', {
               className: `dsh-mrs-level${selected.has(level) ? ' dsh-mrs-level-active' : ''}`,
               key: level,
             },
@@ -506,7 +508,7 @@ window.__ModuleLoader__.load({
               h('input', {
                 type: 'text', value: model.efforts[level] ?? '',
                 placeholder: level === 'off' ? t('noWireValue') : level,
-                disabled: !writable || busy,
+                disabled: !writable || busy || provider.api === GEMINI_API,
                 onChange: event => updateModel(item => ({
                   ...item, efforts: { ...item.efforts, [level]: event.target.value },
                 })),
@@ -527,7 +529,7 @@ window.__ModuleLoader__.load({
                   value: provider.defaultEffort,
                   disabled: !writable || busy,
                   onChange: event => updateProvider(provider.id, current => ({
-                    ...current, defaultEffort: event.target.value,
+                    ...current, defaultEffort: event.target.value, editedDefaultEffort: true,
                   })),
                 },
                 h('option', { value: '' }, t('unspecified')),
@@ -539,7 +541,7 @@ window.__ModuleLoader__.load({
                       value: provider.thinkingFormat,
                       disabled: !writable || busy,
                       onChange: event => updateProvider(provider.id, current => ({
-                        ...current, thinkingFormat: event.target.value,
+                        ...current, thinkingFormat: event.target.value, editedThinkingFormat: true,
                       })),
                     },
                     h('option', { value: '' }, t('autoDetect')),
@@ -551,7 +553,7 @@ window.__ModuleLoader__.load({
                     type: 'checkbox', checked: provider.systemRole === true,
                     disabled: !writable || busy,
                     onChange: event => updateProvider(provider.id, current => ({
-                      ...current, systemRole: event.target.checked,
+                      ...current, systemRole: event.target.checked, editedSystemRole: true,
                     })),
                   }),
                   h('span', null,
@@ -563,12 +565,27 @@ window.__ModuleLoader__.load({
             })))))
     }
 
-    const CUSTOM_TAGS = new Set(['Custom', '自定义'])
     const CUSTOM_SUMMARIES = new Set(['Customized settings', '自定义设置'])
-    const MODELS_TITLES = new Set(['Models', '模型'])
-    const CREATE_LABELS = new Set(['Create provider', '创建提供商', '创建提供方'])
-    const SUBMIT_LABELS = new Set(['Apply', '保存', ...CREATE_LABELS])
-    const MODEL_ID_LABEL = /^(?:Model ID|模型 ID)\s+(\d+)$/
+
+    const labels = {
+      titles: ['Models', '模型'],
+      tags: ['Custom', '自定义'],
+      create: ['Create provider', '创建提供商', '创建提供方'],
+      edit: ['Apply', '保存'],
+      cancel: ['Cancel', '取消'],
+      add: ['Add model', '添加模型'],
+      id: ['Model ID', '模型 ID'],
+      name: ['Display name', '显示名称'],
+      options: ['Model options', '模型选项'],
+      route: ['Provider ID'],
+      api: ['API protocol', 'API 协议'],
+      url: ['Base URL', 'API 地址'],
+    }
+
+    function rowIndex(element, labels) {
+      const match = /^(.+?)\s+(\d+)$/.exec(element.getAttribute('aria-label') ?? '')
+      return match && labels.includes(match[1]) ? Number(match[2]) - 1 : undefined
+    }
 
     function exactText(root, expected, selector = 'span,code,strong') {
       return [...root.querySelectorAll(selector)].some(node => node.textContent.trim() === expected)
@@ -585,23 +602,62 @@ window.__ModuleLoader__.load({
 
     function formModels(root, previous) {
       const current = previous ?? []
-      const rows = [...root.querySelectorAll('input[aria-label]')]
-        .map((input) => {
-          const match = MODEL_ID_LABEL.exec(input.getAttribute('aria-label') ?? '')
-          return match === null ? undefined : { input, index: Number(match[1]) - 1 }
+      const modelName = (scope, index) => formValue(scope, 'input[aria-label]',
+        labels.name.map(label => `${label} ${index + 1}`)) || undefined
+      // Harness 0.3 renders model rows as collapsible entries that exist in the
+      // DOM even while folded (no Model ID input is rendered until expanded).
+      const optionRows = [...root.querySelectorAll('button[aria-label]')]
+        .map((button) => {
+          const index = rowIndex(button, labels.options)
+          return index === undefined ? undefined : { button, index }
         })
         .filter(Boolean)
         .sort((a, b) => a.index - b.index)
-      const ids = new Set(rows.map(({ input }) => String(input.value ?? '')))
-      return rows.map(({ input, index }) => {
-        const id = String(input.value ?? '')
+
+      const descriptors = optionRows.length > 0
+        ? optionRows.map(({ button, index }) => {
+          let rowRoot = button.parentElement
+          for (let depth = 0; rowRoot != null && depth < 4 && rowRoot.getAttribute('data-row-key') === null; depth += 1) {
+            rowRoot = rowRoot.parentElement
+          }
+          const scope = rowRoot ?? button.parentElement ?? root
+          const idInput = [...scope.querySelectorAll('input[aria-label]')]
+            .find(input => rowIndex(input, labels.id) === index)
+          if (idInput !== undefined) {
+            return { id: String(idInput.value ?? ''), index, name: modelName(scope, index) }
+          }
+          // Folded row: previousElementSibling of the options button is the summary div.
+          const summary = button.previousElementSibling
+            ?? [...(button.parentElement?.children ?? [])].find(node => String(node.tagName).toLowerCase() === 'div')
+          const spans = summary === undefined || summary === null ? [] : [...summary.querySelectorAll('span')]
+          const idSpan = spans[0]
+          const id = idSpan !== undefined && idSpan.getAttribute('data-unnamed') !== null
+            ? '' : String(idSpan?.textContent ?? '').trim()
+          const name = spans[1] === undefined ? undefined : String(spans[1].textContent ?? '').trim() || undefined
+          return { id, name, index }
+        })
+        : [...root.querySelectorAll('input[aria-label]')]
+          .map((input) => {
+            const index = rowIndex(input, labels.id)
+            if (index === undefined) return undefined
+            return { index, id: String(input.value ?? ''), name: modelName(root, index) }
+          })
+          .filter(Boolean)
+          .sort((a, b) => a.index - b.index)
+
+      if (descriptors.length === 0) {
+        const hasModelList = root.querySelectorAll('[data-row-key]').length > 0
+          || [...root.querySelectorAll('button')].some(node => labels.add.includes(node.textContent.trim()))
+        return hasModelList ? [] : current
+      }
+
+      const ids = new Set(descriptors.map(({ id }) => id))
+      return descriptors.map(({ id, name, index }) => {
         // Deleting/reordering a row must not move another model's edits onto
         // it. The positional fallback only follows a renamed model.
         const before = current.find(model => model.id === id)
           ?? (current[index] && !ids.has(current[index].id) ? current[index] : undefined)
           ?? modelState({ id: '' })
-        const nameInput = field(root, 'input[aria-label]', [`Display name ${index + 1}`, `显示名称 ${index + 1}`])
-        const name = nameInput === undefined ? undefined : String(nameInput.value ?? '') || undefined
         const raw = { ...before.raw, id }
         if (name === undefined) delete raw.name
         else raw.name = name
@@ -611,12 +667,11 @@ window.__ModuleLoader__.load({
 
     function syncFormProvider(provider, record) {
       const route = record.kind === 'new'
-        ? formValue(record.form, 'input', ['Provider ID'])
+        ? formValue(record.form, 'input', labels.route).trim()
         : record.entry.provider
-      const name = record.kind === 'new'
-        ? formValue(record.form, 'input', ['Display name', '显示名称']) || route
-        : record.entry.displayName
-      const api = formValue(record.form, 'select', ['API protocol', 'API 协议']) || provider.api
+      const name = formValue(record.form, 'input', labels.name)
+        || (record.kind === 'new' ? route : record.entry.displayName)
+      const api = formValue(record.form, 'select', labels.api) || provider.api
       return {
         ...provider,
         id: route,
@@ -685,29 +740,31 @@ window.__ModuleLoader__.load({
       })
     }
 
-    function extensionOps(provider, profile) {
-      const root = ['providers', provider.id]
-      const headers = buildHeaders(provider)
-      const ops = [Object.keys(headers).length === 0
-        ? { op: 'unset', path: [...root, 'headers'] }
-        : { op: 'set', path: [...root, 'headers'], value: headers }]
+    function extensionOps(provider, profile, root = ['providers', provider.id]) {
+      const ops = []
+      if (provider.editedHeaders) {
+        const headers = buildHeaders(provider)
+        ops.push(Object.keys(headers).length === 0
+          ? { op: 'unset', path: [...root, 'headers'] }
+          : { op: 'set', path: [...root, 'headers'], value: headers })
+      }
       const rawModels = Array.isArray(profile.models) ? profile.models : []
       if (rawModels.length > 0) {
         if (provider.models.some(model => model.editedInput || model.editedReasoning)) {
           ops.push({ op: 'set', path: [...root, 'models'], value: mergeModelSettings(rawModels, provider.models) })
         }
-        ops.push(
-          provider.defaultEffort
+        if (provider.editedDefaultEffort) {
+          ops.push(provider.defaultEffort
             ? { op: 'set', path: [...root, 'reasoning'], value: provider.defaultEffort }
-            : { op: 'unset', path: [...root, 'reasoning'] },
-        )
+            : { op: 'unset', path: [...root, 'reasoning'] })
+        }
       }
-      if (provider.api === 'openai-completions') {
+      if (provider.editedThinkingFormat && provider.api === 'openai-completions') {
         ops.push(provider.thinkingFormat
           ? { op: 'set', path: [...root, 'compat', 'thinkingFormat'], value: provider.thinkingFormat }
           : { op: 'unset', path: [...root, 'compat', 'thinkingFormat'] })
       }
-      if (DEVELOPER_ROLE_APIS.has(provider.api)) {
+      if (provider.editedSystemRole && DEVELOPER_ROLE_APIS.has(provider.api)) {
         ops.push(provider.systemRole === true
           ? { op: 'set', path: [...root, 'compat', 'supportsDeveloperRole'], value: false }
           : { op: 'unset', path: [...root, 'compat', 'supportsDeveloperRole'] })
@@ -747,32 +804,47 @@ window.__ModuleLoader__.load({
     function actionForm(start, labels) {
       let current = start
       for (let depth = 0; current !== null && depth < 8; depth += 1, current = current.parentElement) {
-        if ([...current.querySelectorAll('button')].some(button => labels.has(button.textContent.trim()))) return current
+        if ([...current.querySelectorAll('button')].some(button => labels.includes(button.textContent.trim()))) return current
       }
       return undefined
     }
 
-    function waitForDetach(node) {
-      if (!node.isConnected) return Promise.resolve(true)
+    function waitForDetach(node, button, signal) {
+      if (!node.isConnected) return Promise.resolve(false)
       return new Promise((resolve) => {
         let settled = false
+        let sawBusy = false
+        const idleLabel = button?.textContent.trim() ?? ''
         const finish = (value) => {
           if (settled) return
           settled = true
           observer.disconnect()
+          signal.removeEventListener('abort', cancel)
           clearTimeout(timeout)
           resolve(value)
         }
-        const observer = new MutationObserver(() => { if (!node.isConnected) finish(true) })
-        observer.observe(document.body, { childList: true, subtree: true })
+        const cancel = () => finish(false)
+        signal.addEventListener('abort', cancel)
+        const check = () => {
+          if (!node.isConnected) { finish(true); return }
+          // Native cards swap Apply/Create for a busy label while saving and
+          // restore it in place if the native save is refused.
+          if (button === undefined) return
+          const label = button.textContent.trim()
+          if (label !== idleLabel) sawBusy = true
+          else if (sawBusy) finish(false)
+        }
+        const observer = new MutationObserver(check)
+        observer.observe(document.body, { childList: true, subtree: true, characterData: true })
         const timeout = setTimeout(() => finish(false), 20_000)
+        timeout.unref?.()
       })
     }
 
     function createInlineManager({ api, remote, connection, t }) {
       const mounts = new Map()
       let declared = []
-      let namespace
+      let namespaces = new Map()
       let globalNamespace
       let writable = false
       let observer
@@ -799,9 +871,7 @@ window.__ModuleLoader__.load({
 
       const initialProvider = (kind, entry, form) => {
         if (kind === 'existing') {
-          const saved = providerDrafts(namespace)
-            .find(provider => provider.id === entry.provider)
-          if (saved !== undefined) return saved
+          return providerDraft(namespaces.get(entry.settingsNs), entry.provider, entry.settingsPath)
         }
         return syncFormProvider({
           id: '', name: '', api: '', defaultEffort: '', thinkingFormat: '', systemRole: false,
@@ -810,7 +880,7 @@ window.__ModuleLoader__.load({
       }
 
       const mount = (target) => {
-        if (target.mount.dataset.dshCustomProviderSettings === 'mounted') return
+        if (mounts.has(target.mount)) return
         target.mount.dataset.dshCustomProviderSettings = 'mounted'
         const initial = initialProvider(target.kind, target.entry, target.form)
         const record = {
@@ -828,10 +898,12 @@ window.__ModuleLoader__.load({
       }
 
       const customEntryFor = (row) => {
-        if (![...row.querySelectorAll('span')].some(node => CUSTOM_TAGS.has(node.textContent.trim()))) return undefined
-        const route = declared.find(entry => exactText(row, entry.provider))
+        const head = row.firstElementChild
+        const identity = head?.querySelector('span') ? head : row
+        if (![...identity.querySelectorAll('span')].some(node => labels.tags.includes(node.textContent.trim()))) return undefined
+        const route = declared.find(entry => exactText(identity, entry.provider))
         if (route !== undefined) return route
-        const matches = declared.filter(entry => exactText(row, entry.displayName))
+        const matches = declared.filter(entry => exactText(identity, entry.displayName))
         return matches.length === 1 ? matches[0] : undefined
       }
 
@@ -839,10 +911,15 @@ window.__ModuleLoader__.load({
         scheduled = false
         if (disposed) return
         const live = new Set()
+        const handledForms = new Set()
         if (globalNamespace !== undefined) {
           const title = [...document.querySelectorAll('h2')]
-            .find(node => MODELS_TITLES.has(node.textContent.trim()))
-          const list = title?.parentElement?.querySelector('ul')
+            .find(node => labels.titles.includes(node.textContent.trim()))
+          let list = title?.parentElement?.querySelector('ul') ?? undefined
+          let host = title?.parentElement?.parentElement
+          for (let depth = 0; list == null && host != null && host !== document.body && depth < 4; depth += 1, host = host.parentElement) {
+            list = host.querySelector('ul') ?? undefined
+          }
           if (list !== undefined && list !== null) {
             let point = list.querySelector('[data-dsh-custom-provider-settings-global]')
             if (point === null) {
@@ -866,7 +943,7 @@ window.__ModuleLoader__.load({
             live.add(point)
           }
         }
-        if (namespace === undefined) {
+        if (!namespaces.has('llm-pi-ai')) {
           if (globalPoint !== undefined && !live.has(globalPoint)) {
             globalRoot?.unmount()
             globalRoot = undefined
@@ -881,7 +958,7 @@ window.__ModuleLoader__.load({
           if (details === null || row === null) continue
           const entry = customEntryFor(row)
           if (entry === undefined) continue
-          const form = actionForm(details, new Set(['Apply', '保存']))
+          const form = actionForm(details, labels.edit)
           const body = summary.nextElementSibling
           if (form === undefined || body === null) continue
           let point = body.querySelector('[data-dsh-custom-provider-settings]')
@@ -892,20 +969,49 @@ window.__ModuleLoader__.load({
             body.insertBefore(point, catalog)
           }
           live.add(point)
+          handledForms.add(form)
           mount({ kind: 'existing', entry, form, mount: point })
+        }
+        // Harness 0.3+ opens ProviderEditor directly inside the provider's <li>,
+        // with no <details> wrapper and a sticky button footer instead of a form.
+        for (const button of document.querySelectorAll('button')) {
+          if (!labels.edit.includes(button.textContent.trim())) continue
+          let editorRoot = button.parentElement
+          for (let depth = 0; editorRoot != null && depth < 10
+            && String(editorRoot.parentElement?.tagName).toLowerCase() !== 'li'; depth += 1) {
+            editorRoot = editorRoot.parentElement
+          }
+          if (editorRoot == null || String(editorRoot.parentElement?.tagName).toLowerCase() !== 'li') continue
+          if (handledForms.has(editorRoot)) continue
+          const entry = customEntryFor(editorRoot.parentElement)
+          if (entry === undefined) continue
+          let point = editorRoot.querySelector('[data-dsh-custom-provider-settings]')
+          if (point === null) {
+            point = document.createElement('div')
+            point.dataset.dshCustomProviderSettings = 'point'
+            const footer = button.parentElement?.parentElement
+            if (footer != null && footer.parentElement === editorRoot) editorRoot.insertBefore(point, footer)
+            else editorRoot.appendChild(point)
+          }
+          live.add(point)
+          mount({ kind: 'existing', entry, form: editorRoot, mount: point })
         }
         const routeInput = document.querySelector('input[placeholder="acme-gateway"]')
         if (routeInput !== null) {
-          const form = actionForm(routeInput, CREATE_LABELS)
-          if (form !== undefined) {
+          const form = actionForm(routeInput, labels.create)
+          if (form !== undefined && !handledForms.has(form)) {
             let point = form.querySelector('[data-dsh-custom-provider-settings]')
             if (point === null) {
               point = document.createElement('div')
               point.dataset.dshCustomProviderSettings = 'point'
-              const catalog = form.querySelector('section[aria-label]')
-              form.insertBefore(point, catalog)
+              const createButton = [...form.querySelectorAll('button')]
+                .find(node => labels.create.includes(node.textContent.trim()))
+              const footer = createButton?.parentElement?.parentElement
+              if (footer != null && footer.parentElement === form) form.insertBefore(point, footer)
+              else form.insertBefore(point, form.querySelector('section[aria-label]') ?? null)
             }
             live.add(point)
+            handledForms.add(form)
             mount({
               kind: 'new',
               entry: { provider: '', displayName: '', declared: true },
@@ -915,7 +1021,9 @@ window.__ModuleLoader__.load({
           }
         }
         for (const [point, record] of mounts) {
-          if (live.has(point) && point.isConnected) {
+          // The native footer temporarily changes its label during a write.
+          // Keep the same React tree and draft if Harness restores the button.
+          if ((live.has(point) || record.pending) && point.isConnected) {
             record.writable = writable
             continue
           }
@@ -931,7 +1039,6 @@ window.__ModuleLoader__.load({
       }
 
       const targetLlm = remote?.llm ?? api?.llm
-      const targetSettings = remote?.settings ?? api?.settings
 
       const listProviders = async () => {
         if (typeof remote?.llm?.listConfigurableProviders === 'function') {
@@ -980,13 +1087,15 @@ window.__ModuleLoader__.load({
             describeSettings(),
           ])
           if (!settingsRes.ok || !settingsRes.value) return
+          namespaces = new Map(settingsRes.value.namespaces.map(view => [view.ns, view]))
           declared = (Array.isArray(providersList) ? providersList : []).filter(entry => (
-            entry.settingsNs === 'llm-pi-ai' && entry.declared === true
+            entry.declared === true && namespaces.has(entry.settingsNs)
+            && (entry.settingsNs === 'llm-pi-ai'
+              ? entry.settingsPath === undefined || (entry.settingsPath.length === 2
+                && entry.settingsPath[0] === 'providers' && entry.settingsPath[1] === entry.provider)
+              : Array.isArray(entry.settingsPath) && entry.settingsPath.length === 0)
           ))
-          namespace = settingsRes.value.namespaces.find(entry => entry.ns === 'llm-pi-ai')
-          globalNamespace = settingsRes.value.namespaces.find(entry => (
-            entry.ns === 'dsh-custom-provider-settings'
-          ))
+          globalNamespace = namespaces.get('dsh-custom-provider-settings')
           writable = settingsRes.value.writable
           scheduleScan()
         } catch {
@@ -1031,26 +1140,20 @@ window.__ModuleLoader__.load({
         }
       }
 
-      const persist = async (provider) => {
+      const persist = async (provider, entry) => {
+        const ns = entry.settingsNs ?? 'llm-pi-ai'
+        const path = entry.settingsPath ?? ['providers', provider.id]
         for (let attempt = 0; attempt < 3; attempt += 1) {
           try {
             const described = await describeSettings()
             if (!described.ok) throw new Error(described.error?.message || 'describe failed')
-            const view = described.value.namespaces.find(entry => entry.ns === 'llm-pi-ai')
+            const view = described.value.namespaces.find(item => item.ns === ns)
             if (view === undefined) throw new Error(t('noNamespace'))
-            const userProfile = objectOf(objectOf(objectOf(view.user).providers)[provider.id])
-            const effectiveProfile = objectOf(objectOf(objectOf(view.value).providers)[provider.id])
-            const profile = {
-              ...effectiveProfile,
-              ...userProfile,
-              models: Array.isArray(userProfile.models) ? userProfile.models : effectiveProfile.models,
-            }
-            if (!Array.isArray(profile.models)) throw new Error(`${provider.id}: ${t('noModels')}`)
-            const response = await mutateSettings(
-              'llm-pi-ai',
-              extensionOps(provider, profile),
-              view.revision,
-            )
+            const profile = { ...profileAt(view.value, path), ...profileAt(view.user, path) }
+            if (Object.keys(profile).length === 0) throw new Error(`${provider.id}: ${t('noModels')}`)
+            const ops = extensionOps(provider, profile, path)
+            if (ops.length === 0) return
+            const response = await mutateSettings(ns, ops, view.revision)
             if (response.ok) {
               showToast(`${t('saved')}: ${provider.name || provider.id}`)
               void refresh()
@@ -1068,9 +1171,16 @@ window.__ModuleLoader__.load({
 
       const onSubmit = (event) => {
         const button = event.target.closest?.('button')
-        if (button === undefined || button === null || !SUBMIT_LABELS.has(button.textContent.trim())) return
+        if (button == null) return
         const record = [...mounts.values()].find(candidate => candidate.form.contains(button))
-        if (record === undefined || !record.dirty || record.pending) return
+        if (record === undefined || !record.dirty) return
+        const label = button.textContent.trim()
+        // A locally refused save may leave the idle label unchanged. Cancel or
+        // a retry must retire that attempt before the card can be detached.
+        if (labels.cancel.includes(label)) record.attempt?.abort()
+        if (!labels.edit.includes(label) && !labels.create.includes(label)) return
+        record.attempt?.abort()
+        record.pending = false
         record.draft = syncFormProvider(record.draft, record)
         const validation = validateProvider(record.draft)
         if (validation !== undefined) {
@@ -1082,12 +1192,15 @@ window.__ModuleLoader__.load({
         }
         if (record.draft.id.length === 0) return
         record.pending = true
+        const attempt = record.attempt = new AbortController()
         record.setFailure('')
         const form = record.form
         const provider = clone(record.draft)
-        void waitForDetach(form).then((closed) => {
+        void waitForDetach(form, button, attempt.signal).then((closed) => {
+          if (record.attempt !== attempt) return
+          record.attempt = undefined
           record.pending = false
-          if (closed) void persist(provider)
+          if (closed && !disposed) void persist(provider, record.entry)
         })
       }
 
@@ -1123,7 +1236,7 @@ window.__ModuleLoader__.load({
         try {
           const request = {
             provider: record.draft.id,
-            baseURL: payload.baseURL ?? formValue(record.form, 'input', ['Base URL', 'API 地址']),
+            baseURL: payload.baseURL ?? formValue(record.form, 'input', labels.url),
             api: payload.api ?? record.draft.api,
             ...payload.apiKey === undefined ? {} : { apiKey: payload.apiKey },
             headers,
@@ -1171,29 +1284,38 @@ window.__ModuleLoader__.load({
           observer.observe(document.body, { childList: true, subtree: true })
           document.addEventListener('click', onSubmit, true)
           if (targetLlm && typeof targetLlm.discoverModels === 'function') {
-            Object.defineProperty(targetLlm, 'discoverModels', {
-              configurable: true,
-              enumerable: discoveryDescriptor?.enumerable ?? true,
-              get: getDiscoverModels,
-            })
+            try {
+              Object.defineProperty(targetLlm, 'discoverModels', {
+                configurable: true,
+                enumerable: discoveryDescriptor?.enumerable ?? true,
+                get: getDiscoverModels,
+              })
+            } catch {
+              // Non-configurable Remote proxies still serve settings UI and use
+              // the Host-side discovery bridge for saved headers.
+            }
           }
-          const disposeSettings = typeof remote?.$on === 'function'
-            ? remote.$on('settings/document-updated', (ns) => {
-              if (ns === 'llm-pi-ai' || ns === 'dsh-custom-provider-settings') void refresh()
-            })
-            : () => {}
+          const disposeSettings = remote?.$on?.('settings/document-updated', (ns) => {
+            if (ns === 'llm-pi-ai' || ns === 'dsh-custom-provider-settings'
+              || declared.some(entry => entry.settingsNs === ns)) void refresh()
+          })
+          const disposeDirectory = remote?.$on?.('llm/adapters-updated', refresh)
           void refresh()
           scheduleScan()
           return () => {
             disposed = true
             observer.disconnect()
             document.removeEventListener('click', onSubmit, true)
-            disposeSettings()
+            disposeSettings?.()
+            disposeDirectory?.()
             if (targetLlm && Object.getOwnPropertyDescriptor(targetLlm, 'discoverModels')?.get === getDiscoverModels) {
               if (discoveryDescriptor === undefined) delete targetLlm.discoverModels
               else Object.defineProperty(targetLlm, 'discoverModels', discoveryDescriptor)
             }
-            for (const record of mounts.values()) record.root.unmount()
+            for (const record of mounts.values()) {
+              record.attempt?.abort()
+              record.root.unmount()
+            }
             mounts.clear()
             globalRoot?.unmount()
             globalRoot = undefined
@@ -1266,6 +1388,7 @@ window.__ModuleLoader__.load({
     exports.inject = inject
     exports.__test = {
       HeaderEditor,
+      ModelEditor,
       GlobalHeaderEditor,
       createInlineManager,
       patchModel,
@@ -1276,7 +1399,7 @@ window.__ModuleLoader__.load({
       formProviderSignature,
       installFormSync,
       mergeModelSettings,
-      providerDrafts,
+      providerDraft,
       syncFormProvider,
       supportedLevels,
       validateProvider,

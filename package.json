@@ -1,6 +1,6 @@
 {
   "name": "dsh-custom-provider-settings",
-  "version": "0.10.0",
+  "version": "0.12.0",
   "description": "Global model request headers plus image input, reasoning, and DeepSeek system-role compatibility for custom providers",
   "keywords": [
     "deepseek-harness",
@@ -41,7 +41,7 @@
     "assets"
   ],
   "scripts": {
-    "test": "node --test"
+    "test": "node --test test/*.test.mjs"
   },
   "publishConfig": {
     "registry": "https://registry.npmjs.org/",
@@ -51,8 +51,8 @@
     "@deepseek-ai/schemastery": "^3.18.5"
   },
   "peerDependencies": {
-    "@deepseek-ai/cordis": "~4.0.5 || ~4.1.0",
-    "@deepseek-ai/dsh-typert-protocol": "^0.2.1-rc.5 || ^0.2.2-rc.1"
+    "@deepseek-ai/cordis": ">=4.0.5 <5.0.0-0",
+    "@deepseek-ai/dsh-typert-protocol": ">=0.2.1-rc.5 <0.5.0-0 || ^0.2.2-rc.1 || ^0.3.0-0 || ^0.4.0-0"
   },
   "dsh": {
     "bundle": {
@@ -61,7 +61,7 @@
     "client": {
       "platform": "web",
       "inject": [
-        "@deepseek-ai/dsh-client-runtime",
+        "@deepseek-ai/dsh-client-ui-react",
         "@deepseek-ai/dsh-client-ui-settings",
         "@deepseek-ai/dsh-client-ui-primitives",
         "@deepseek-ai/dsh-client-locale",
@@ -71,7 +71,8 @@
     }
   },
   "engines": {
-    "node": "^22.19.0 || >=24.0.0"
+    "node": "^22.19.0 || >=24.0.0",
+    "dsh": ">=0.2.2-rc.1 <0.5.0-0"
   },
   "license": "MIT"
 }

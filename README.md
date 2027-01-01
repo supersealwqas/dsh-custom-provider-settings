@@ -16,13 +16,18 @@
 
 4. 点击“安装”，安装成功后点击“立即启用”。
 
-需要固定版本时，可填写 `dsh-custom-provider-settings@0.10.0`。安装和启用已在 DSH 桌面端验证，插件显示“运行中”。
+固定版本可填写 `dsh-custom-provider-settings@0.12.0`。也可以下载 [GitHub Release 安装包](https://github.com/supersealwqas/dsh-custom-provider-settings/releases/tag/v0.12.0)，使用 TGZ 本地安装。
 
 为 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 网页端和桌面端增加全局模型请求头，并为用户添加的自定义模型提供方补充局部请求头、图像输入、思考等级和原生 system 角色兼容设置。插件通过 DSH 插件机制加载，不修改 Harness 源代码。
 
-当前版本为 **0.10.0**，适配 Harness **0.2.2-rc.1** 的设置接口、网页组件和桌面通信方式。安装时分别选择网页端的 `web` profile 或桌面端的 `desktop` profile。
+当前插件版本为 **0.12.0**，推荐搭配 DeepSeek Harness **`0.4.0-rc.2`** 使用，声明支持的版本范围为 `>=0.2.2-rc.1 <0.5.0-0`。网页端和桌面端分别使用 `web` 和 `desktop` 配置。插件界面支持简体中文和英文。
 
-[v0.10.0 发布说明](https://github.com/supersealwqas/dsh-custom-provider-settings/releases/tag/v0.10.0) · [下载 0.10.0 TGZ 安装包](https://github.com/supersealwqas/dsh-custom-provider-settings/releases/download/v0.10.0/dsh-custom-provider-settings-0.10.0.tgz)
+### 0.12.0 更新
+
+- 支持 Harness 0.4 独立配置的自定义提供方。保存、对话和获取模型列表都会使用当前生效的提供方配置。
+- 只写入在插件中改过的字段。保存失败后可以修改草稿再试，取消时会丢弃草稿。
+- Gemini API 的思考等级与 Harness 保持一致，支持 `minimal`、`low`、`medium`、`high` 和 `xhigh`，传输值固定为等级名称。
+- 保留 Harness 0.3 的折叠模型行和高级设置支持，可选 `baseten`、`chat-template`、`qwen-chat-template` 等思考参数格式。
 
 > 全局请求头会作用于所有渠道和所有模型，包括 DeepSeek 官方、内置第三方和自定义提供方；局部请求头、模型能力和兼容性设置仍只显示在带“自定义”标记的提供方中。
 
@@ -59,8 +64,8 @@
 
 ### CLI 安装前准备
 
-- DeepSeek Harness `0.2.2-rc.1`。网页端使用官方 CLI，桌面端使用同版本桌面程序附带的 CLI。
-- 从源码打包或使用独立 CLI 时，需要 Node.js `^22.19.0` 或 `>=24.0.0`，建议 Node.js 24 LTS。
+- DeepSeek Harness `0.2.2-rc.1` 至 `<0.5.0`（推荐 `0.4.0-rc.2`）。网页端使用与运行版本一致的官方 CLI，桌面端使用同版本桌面程序附带的 CLI。
+- 插件自身要求 Node.js `^22.19.0` 或 `>=24.0.0`；但 Harness **0.3+ 的独立 CLI** 要求 Node.js `^24.22.3 || >=26.13.1`，因此用 `npx` 运行 `0.3.x` / `0.4.x` 独立 CLI 时请使用 Node 24.22.3 及以上版本（桌面端内置 CLI 自带运行时，不受系统 Node 版本影响）。
 - 独立 CLI 的 `dsh plugin` 使用 pnpm 管理 profile 中的插件；桌面端请使用下文的内置 CLI。
 
 可先在 PowerShell 中检查环境：
@@ -83,23 +88,16 @@ pnpm --version
 退出对应应用后，也可以按包名使用 CLI 安装：
 
 ```powershell
-# 网页端
-npx --yes -p @deepseek-ai/dsh@0.2.2-rc.1 dsh plugin --profile web add dsh-custom-provider-settings@0.10.0
+# 网页端（@0.4.0-rc.2 可替换为你实际运行的 Harness 版本）
+npx --yes -p @deepseek-ai/dsh@0.4.0-rc.2 dsh plugin --profile web add dsh-custom-provider-settings@0.12.0
 # 桌面端，替换为实际安装目录
 $desktopCli = 'D:\App\DeepSeek Harness\resources\runtime\cli\bin\dsh.cmd'
-& $desktopCli plugin --profile desktop add dsh-custom-provider-settings@0.10.0
+& $desktopCli plugin --profile desktop add dsh-custom-provider-settings@0.12.0
 ```
 
-### 下载 0.10.0 安装包（可选）
+### 获取 0.12.0 安装包（本地打包）
 
-从 [v0.10.0 Release](https://github.com/supersealwqas/dsh-custom-provider-settings/releases/tag/v0.10.0) 下载 `dsh-custom-provider-settings-0.10.0.tgz`，或在 PowerShell 中将它保存到当前目录的 `dist` 文件夹：
-
-```powershell
-New-Item -ItemType Directory -Force .\dist | Out-Null
-Invoke-WebRequest -Uri 'https://github.com/supersealwqas/dsh-custom-provider-settings/releases/download/v0.10.0/dsh-custom-provider-settings-0.10.0.tgz' -OutFile .\dist\dsh-custom-provider-settings-0.10.0.tgz
-```
-
-下方两端的安装命令都使用这个文件。手动下载时，可将安装包放入 `dist`，或将命令中的路径改为实际文件位置。
+在仓库目录执行下方“从源码生成安装包”命令后，会生成 `dist\dsh-custom-provider-settings-0.12.0.tgz`。下方两端的安装命令都使用这个文件；如果你从 GitHub Release 下载了同名 TGZ，将其放入 `dist` 或把命令中的路径改为实际文件位置即可。
 
 ### 从源码生成安装包（可选）
 
@@ -117,11 +115,11 @@ npm pack --pack-destination .\dist
 ### 安装到网页端
 
 ```powershell
-npx --yes -p @deepseek-ai/dsh@0.2.2-rc.1 dsh plugin --profile web add .\dist\dsh-custom-provider-settings-0.10.0.tgz
-npx --yes -p @deepseek-ai/dsh@0.2.2-rc.1 dsh web
+npx --yes -p @deepseek-ai/dsh@0.4.0-rc.2 dsh plugin --profile web add .\dist\dsh-custom-provider-settings-0.12.0.tgz
+npx --yes -p @deepseek-ai/dsh@0.4.0-rc.2 dsh web
 ```
 
-WebUI 默认监听 `127.0.0.1:3080`；使用启动时输出的链接打开页面。如果全局 `dsh --version` 已显示 `0.2.2-rc.1`，可以使用更短的 `dsh plugin ...` 和 `dsh web`。
+WebUI 默认监听 `127.0.0.1:3080`；使用启动时输出的链接打开页面。如果全局 `dsh --version` 与目标运行版本一致，可以使用更短的 `dsh plugin ...` 和 `dsh web`。
 
 ### 安装到 Windows 桌面端
 
@@ -130,7 +128,7 @@ WebUI 默认监听 `127.0.0.1:3080`；使用启动时输出的链接打开页面
 ```powershell
 $desktopCli = 'D:\App\DeepSeek Harness\resources\runtime\cli\bin\dsh.cmd'
 & $desktopCli --version
-& $desktopCli plugin --profile desktop add (Resolve-Path .\dist\dsh-custom-provider-settings-0.10.0.tgz).Path
+& $desktopCli plugin --profile desktop add (Resolve-Path .\dist\dsh-custom-provider-settings-0.12.0.tgz).Path
 ```
 
 完成后通过桌面快捷方式重新打开 DeepSeek Harness。普通 npm CLI 不负责 `desktop` profile，不能用全局 `dsh` 代替这里的内置 CLI。
@@ -149,7 +147,7 @@ $desktopCli = 'D:\App\DeepSeek Harness\resources\runtime\cli\bin\dsh.cmd'
 
 ```powershell
 # 网页端
-npx --yes -p @deepseek-ai/dsh@0.2.2-rc.1 dsh plugin --profile web remove dsh-custom-provider-settings
+npx --yes -p @deepseek-ai/dsh@0.4.0-rc.2 dsh plugin --profile web remove dsh-custom-provider-settings
 # 桌面端，沿用上面的 $desktopCli
 & $desktopCli plugin --profile desktop remove dsh-custom-provider-settings
 ```
@@ -249,11 +247,15 @@ npx --yes -p @deepseek-ai/dsh@0.2.2-rc.1 dsh plugin --profile web remove dsh-cus
 
 ### 启动时报错 `Cannot read properties of undefined (reading 'llm')`
 
-建议将 Harness 升级到本次验证的 `0.2.2-rc.1`，按上方步骤安装插件 `0.10.0`，然后重启对应应用。插件 `0.5.0` 曾被报告在新版 Harness 中出现此错误；`0.10.0` 优先使用新版 Remote 接口，并处理旧 `connection.api` 缺失的情况，无需修改模型 JSON 或删除配置。原报告的完整旧环境尚未复现验证。参见 [Related issue #1](https://github.com/supersealwqas/dsh-custom-provider-settings/issues/1)。
+建议将 Harness 升级到受支持的版本（如 `0.4.0-rc.2`），按上方步骤安装插件 `0.12.0`，然后重启对应应用。插件 `0.5.0` 曾被报告在新版 Harness 中出现此错误；`0.10.0` 起优先使用新版 Remote 接口，并处理旧 `connection.api` 缺失的情况，无需修改模型 JSON 或删除配置。参见 [Related issue #1](https://github.com/supersealwqas/dsh-custom-provider-settings/issues/1)。
+
+### 提示 `Plugin dsh-custom-provider-settings@0.10.0 is incompatible with dsh 0.3.0-rc.5`
+
+`0.10.0` 只在 `peerDependencies` 中声明了 `dsh-typert-protocol` 的 `^0.2.1-rc.5 || ^0.2.2-rc.1`，会被 Harness 0.3 的版本门禁拦截并阻止 profile 启动，而且它的界面挂载逻辑也不适配 0.3 的新 DOM 结构。请不要仅给它配置 `allow-version` 豁免强行运行 `0.10.0`，而是升级到 `0.12.0`（声明了 `engines.dsh` 范围并适配了 0.3 设置页）。
 
 ### 页面没有显示插件配置
 
-确认网页端安装到了 `web` profile，桌面端安装到了 `desktop` profile，并在安装后重启对应应用。全局请求头区域位于“模型”列表顶部；自定义提供方中没有模型时，不会出现可编辑的模型能力配置。旧版 0.9.0 在新版 Harness 中存在组件和设置接口不兼容，请安装 0.10.0。
+确认网页端安装到了 `web` profile，桌面端安装到了 `desktop` profile，并在安装后重启对应应用。全局请求头区域位于“模型”列表顶部；自定义提供方中没有模型时，不会出现可编辑的模型能力配置。旧版 0.9.0 / 0.10.0 在 Harness 0.3+ 中存在版本门禁或组件结构不兼容，请安装 0.12.0。
 
 ### “获取可用模型”仍然失败
 
@@ -273,6 +275,21 @@ npx --yes -p @deepseek-ai/dsh@0.2.2-rc.1 dsh plugin --profile web remove dsh-cus
 
 ## 验证结果
 
+### 0.12.0（Harness 0.4.0-rc.2）
+
+- 41 项自动测试在原项目依赖和 Harness `0.4.0-rc.2` 依赖下均通过，覆盖独立提供方读写、清空请求头、取消与重试、Gemini 等级限制等场景。
+- 在隔离的 Harness 网页端使用本地模拟 API，验证了简体中文和英文设置页、获取模型列表、新建及重新打开提供方、局部请求头清空后恢复全局值，以及图像输入、思考等级和 system 角色设置的保留。
+- 本轮未调用付费模型接口。下方为旧版本的历史验证记录。
+
+### 0.11.0（适配 Harness 0.3 / 0.4）
+
+- 自动测试：`npm test` 共 **34 项通过**（含新增的 Harness 0.3 `ProviderEditor` 开放卡片、`FoldSection` 高级设置、折叠模型行读取、拒绝保存不误写、新建自定义卡挂载及不可配置 `discoverModels` 代理测试）。
+- 上游包门禁实测：直接读取 `dsh-app-boot` `0.2.2-rc.1`、`0.3.0-rc.5`、`0.4.0-alpha.1` 中的 `evaluatePluginCompatibility`，确认 `0.11.0` 对 `0.2.2-rc.1`、`0.3.0-rc.4`、`0.3.0-rc.5`、`0.4.0-alpha.1`、`0.4.0-rc.1` 均放行，对 `0.1.5` 和 `0.5.0-alpha.1` / `0.5.0` 拒绝；旧版 `0.10.0` 在 `0.3.0-rc.5` 下确认被拦截。
+- Remote 协议实测：使用 `typert-protocol` `0.2.2-rc.1` / `0.3.0-rc.5` / `0.4.0-alpha.1` 的真实 `Remote` 与 `remoteMethods`，验证插件手动标记方式均注册出 `discoverModels`（`kind: "direct"`）。
+- 桌面端安装检查：使用 Harness `0.3.0-rc.5` 桌面内置 CLI 安装 TGZ 后，`plugin list` 无版本不兼容警告。
+
+### 0.10.0 历史验证记录
+
 0.10.0 于 2026-11-04 完成以下验证。除旧版回归外，Harness 版本为 `0.2.2-rc.1`；不同测试组覆盖的范围如下：
 
 | 测试组 | 结果 | 覆盖范围 |
@@ -289,7 +306,7 @@ npx --yes -p @deepseek-ai/dsh@0.2.2-rc.1 dsh plugin --profile web remove dsh-cus
 
 ## 兼容性与限制
 
-- 0.10.0 的本次适配与实机验证基线为 DeepSeek Harness `0.2.2-rc.1` 的网页端和 Windows 桌面端。
+- 0.12.0 的适配和验证基线为 Harness `0.4.0-rc.2`。旧版界面可能不提供新版的全部原生设置。
 - 旧版回归覆盖后端兼容性，不等同于旧版桌面界面的全功能实测。
 - 本地模拟 API 验证参数和数据的实际发送；真实 API 验证限于上述接口和模型能力，不代表任意第三方模型都支持这些能力。
 - 全局请求头会注入所有模型渠道；自定义提供方专属的图像输入、思考等级、兼容性设置和请求头编辑器只挂载到 Harness 报告为 `declared: true` 的提供方。

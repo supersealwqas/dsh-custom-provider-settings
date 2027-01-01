@@ -186,10 +186,15 @@ test('clearing draft headers removes saved overrides while preserving native cre
     return new Response('[]')
   }
   try {
-    for (const api of ['openai-completions', 'anthropic-messages']) {
-      const authHeader = api === 'anthropic-messages' ? 'x-api-key' : 'authorization'
+    for (const [api, authHeader, standalone] of [
+      ['openai-completions', 'authorization', false],
+      ['openai-completions', 'authorization', true],
+      ['anthropic-messages', 'x-api-key', false],
+      ['google-generative-ai', 'x-goog-api-key', true],
+    ]) {
       for (const credentialsConfigured of [false, true]) {
-        const harness = pluginContext(async () => {
+        const harness = pluginContext(async settingsNs => {
+          assert.equal(settingsNs, 'llm-pi-ai')
           await fetch('https://relay.example/v1/models', {
             headers: {
               'User-Agent': 'harness-default', accept: 'application/json',
@@ -199,17 +204,22 @@ test('clearing draft headers removes saved overrides while preserving native cre
           })
           return []
         })
+        const profile = {
+          headers: {
+            'User-Agent': 'old-client', 'X-Old': 'remove-me', [authHeader]: 'legacy-header',
+            ...(api === 'anthropic-messages' ? { 'anthropic-version': 'old-version' } : {}),
+          },
+          ...(credentialsConfigured ? { apiKeyEnv: 'TEST_KEY' } : {}),
+        }
         const settings = {
-          describe: () => [{
-            ns: 'llm-pi-ai',
-            value: { providers: { relay: {
-              headers: {
-                'User-Agent': 'old-client', 'X-Old': 'remove-me', [authHeader]: 'legacy-header',
-                ...(api === 'anthropic-messages' ? { 'anthropic-version': 'old-version' } : {}),
-              },
-              ...(credentialsConfigured ? { apiKeyEnv: 'TEST_KEY' } : {}),
-            } } },
-          }],
+          describe: () => standalone
+            ? [{ ns: 'relay-row', value: profile }]
+            : [{ ns: 'llm-pi-ai', value: { providers: { relay: profile } } }],
+        }
+        if (standalone) {
+          harness.ctx.llm.listConfigurableProviders = () => [
+            { provider: 'relay', declared: true, settingsNs: 'relay-row', settingsPath: [] },
+          ]
         }
         harness.ctx.get = service => service === 'settings' ? settings : undefined
         try {

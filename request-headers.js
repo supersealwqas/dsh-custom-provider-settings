@@ -28,25 +28,38 @@ export function runWithRequestHeaders(headers, callback, removeHeaders = []) {
   return runtime.storage.run({ ...objectOf(headers), [REMOVE_HEADERS]: removeHeaders }, callback)
 }
 
+// Harness 0.4 can register a standalone row in place of a dictionary entry.
+// The live directory decides which declaration wins when both exist.
+export function providerProfile(descriptors, llm, provider, layer) {
+  if (typeof provider !== 'string' || provider.length === 0) return {}
+  const entry = llm?.listConfigurableProviders?.().find(item => item.provider === provider)
+  if (entry && entry.settingsNs !== 'llm-pi-ai') {
+    if (entry.declared !== true || !Array.isArray(entry.settingsPath) || entry.settingsPath.length !== 0) return {}
+    return objectOf(descriptors.find(item => String(item?.ns) === entry.settingsNs)?.[layer])
+  }
+  const descriptor = descriptors.find(item => String(item?.ns) === 'llm-pi-ai')
+  return objectOf(objectOf(descriptor?.[layer]?.providers)[provider])
+}
+
 /**
  * Read the user-owned provider headers and global headers.
  * @param settings - the optional Harness settings service.
  * @param provider - provider route selected by the request.
+ * @param includeProvider - whether discovery is handled by the pi-ai adapter.
+ * @param llm - current provider directory, when available.
  * @returns a copied header dict, or undefined when no explicit override exists.
  */
-export function configuredHeaders(settings, provider, includeProvider = true) {
+export function configuredHeaders(settings, provider, includeProvider = true, llm) {
   if (settings === undefined || typeof settings.describe !== 'function') return undefined
   let descriptors
+  let profile
   try {
     descriptors = settings.describe({ redactSecrets: true })
+    profile = includeProvider ? providerProfile(descriptors, llm, provider, 'user') : {}
   } catch {
     return undefined
   }
-  const descriptor = descriptors.find(entry => String(entry?.ns) === 'llm-pi-ai')
   const globalDescriptor = descriptors.find(entry => String(entry?.ns) === SETTINGS_NAMESPACE)
-  const profile = includeProvider && typeof provider === 'string' && provider.length > 0
-    ? objectOf(objectOf(objectOf(descriptor?.user).providers)[provider])
-    : {}
   const providerHeaders = Object.fromEntries(Object.entries(objectOf(profile.headers))
     .filter(([, value]) => typeof value === 'string'))
   const globalHeaders = objectOf(objectOf(globalDescriptor?.value).globalHeaders)
@@ -119,7 +132,7 @@ function applyLatestDiscovery(target, state) {
   const wrapper = async function discoverModelsWithHeaders(...args) {
     const [settingsNs, request] = args
     if (runtime.storage.getStore() !== undefined) return state.base.apply(this, args)
-    const headers = configuredHeaders(latest.settings(), request?.provider, String(settingsNs) === 'llm-pi-ai')
+    const headers = configuredHeaders(latest.settings(), request?.provider, String(settingsNs) === 'llm-pi-ai', target)
     return headers === undefined
       ? state.base.apply(this, args)
       : runWithRequestHeaders(headers, () => state.base.apply(this, args))
@@ -180,7 +193,7 @@ export function installRequestHeaderBridge(ctx) {
   installFetchBridge(ctx)
   installDiscoveryBridge(ctx, settings)
   ctx.on('llm/stream', (options, next) => {
-    const headers = configuredHeaders(settings(), options.provider)
+    const headers = configuredHeaders(settings(), options.provider, true, ctx.llm)
     return scopedStream(headers ?? {}, next)
   })
 }

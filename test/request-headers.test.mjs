@@ -172,6 +172,48 @@ test('scopes overrides to the selected provider for streams and model discovery'
   }
 })
 
+test('streams and discovery follow the active standalone provider row, then its dictionary fallback', async () => {
+  const nativeFetch = globalThis.fetch
+  globalThis.fetch = async (_url, init) => new Response(JSON.stringify(Object.fromEntries(new Headers(init.headers))))
+  const settings = {
+    describe: () => [
+      { ns: 'dsh-custom-provider-settings', value: { globalHeaders: { 'User-Agent': 'global', 'X-Global': 'yes' } } },
+      { ns: 'llm-pi-ai', user: { providers: { relay: { headers: { 'X-Dict': 'yes' } } } } },
+      { ns: 'relay-row', user: { headers: { 'user-agent': 'standalone' } }, value: { headers: { 'X-Base': 'inherited' } } },
+      { ns: 'official-row', user: { headers: { 'X-Other': 'ignore' } } },
+    ],
+  }
+  let entry = { provider: 'relay', declared: true, settingsNs: 'relay-row', settingsPath: [] }
+  const read = async () => (await fetch('https://example.test', { headers: { 'user-agent': 'harness-default' } })).json()
+  const llm = {
+    listConfigurableProviders: () => [entry, { provider: 'official', settingsNs: 'official-row', settingsPath: [] }],
+    discoverModels: read,
+  }
+  const effects = []
+  let stream
+  const readStream = provider => Array.fromAsync(stream({ provider }, () => (async function* () { yield await read() })()))
+  try {
+    installRequestHeaderBridge({
+      llm,
+      get: () => settings,
+      on(_event, listener) { stream = listener },
+      effect(callback) { effects.push(callback()) },
+    })
+    const global = { 'user-agent': 'global', 'x-global': 'yes' }
+    const local = { ...global, 'user-agent': 'standalone' }
+    assert.deepEqual(await readStream('relay'), [local])
+    assert.deepEqual(await llm.discoverModels('llm-pi-ai', { provider: 'relay' }), local)
+    assert.deepEqual(await llm.discoverModels('other-adapter', { provider: 'relay' }), global)
+    assert.deepEqual(await readStream('official'), [global])
+    entry = { ...entry, settingsNs: 'unavailable-row' }
+    assert.deepEqual(await readStream('relay'), [global])
+    entry = { ...entry, settingsNs: 'llm-pi-ai', settingsPath: ['providers', 'relay'] }
+    assert.deepEqual(await readStream('relay'), [{ ...global, 'x-dict': 'yes' }])
+  } finally {
+    for (const dispose of effects.reverse()) dispose()
+    globalThis.fetch = nativeFetch
+  }
+})
 
 test('global headers scope every model stream including official providers', async () => {
   const nativeFetch = globalThis.fetch

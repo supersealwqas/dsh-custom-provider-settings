@@ -1,7 +1,7 @@
 /** Cordis plugin for model request headers and custom-provider settings. */
 import z from '@deepseek-ai/schemastery'
 import { Remote, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
-import { installRequestHeaderBridge, runWithRequestHeaders } from './request-headers.js'
+import { installRequestHeaderBridge, providerProfile, runWithRequestHeaders } from './request-headers.js'
 
 export const name = 'dsh-custom-provider-settings'
 export const inject = ['llm', 'settings']
@@ -130,20 +130,20 @@ function discoveryRequest(ctx, input) {
     requestHeaders(objectOf(descriptors.find(entry => String(entry?.ns) === SETTINGS_NAMESPACE)?.value).globalHeaders),
     requestHeaders(body.headers),
   )
-  const providers = objectOf(objectOf(descriptors.find(entry => String(entry?.ns) === 'llm-pi-ai')?.value).providers)
-  const stored = objectOf(providers[provider])
+  const stored = providerProfile(descriptors, ctx.llm, provider, 'value')
   // Native discovery rewrites these after reading saved headers. Preserve its
   // current defaults and credential resolution while replacing all draft fields.
   const nativeHeaders = new Set(['accept', 'user-agent'])
   if (api === 'anthropic-messages') nativeHeaders.add('anthropic-version')
   if (apiKey !== undefined || typeof stored.apiKeyEnv === 'string') {
-    nativeHeaders.add(api === 'anthropic-messages' ? 'x-api-key' : 'authorization')
+    nativeHeaders.add(api === 'anthropic-messages' ? 'x-api-key'
+      : api === 'google-generative-ai' ? 'x-goog-api-key' : 'authorization')
   }
   const removeHeaders = Object.keys(objectOf(stored.headers)).filter(name => !nativeHeaders.has(name.toLowerCase()))
   return {
     headers,
     removeHeaders,
-    request: { provider, baseURL, api, headers, ...apiKey === undefined ? {} : { apiKey } },
+    request: { provider, baseURL, api: api || 'openai-completions', headers, ...apiKey === undefined ? {} : { apiKey } },
   }
 }
 

@@ -4,9 +4,10 @@ import { readFile } from 'node:fs/promises'
 
 test('publishes both plugin halves and keeps the tarball outside the package root', async () => {
   const manifest = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'))
-  assert.equal(manifest.version, '0.10.0')
+  assert.equal(manifest.version, '0.12.0')
   assert.equal(manifest.dsh.bundle.patch, './cordis.patch.yml')
   assert.equal(manifest.dsh.client.platform, 'web')
+  assert.ok(manifest.dsh.client.inject.includes('@deepseek-ai/dsh-client-ui-react'))
   assert.equal(manifest.files.includes('client.js'), true)
   assert.equal(manifest.files.includes('request-headers.js'), true)
   assert.equal(manifest.files.some(file => file.endsWith('.tgz')), false)

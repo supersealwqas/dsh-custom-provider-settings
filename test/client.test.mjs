@@ -15,13 +15,23 @@ class Element {
     this.classList = { toggle() {} }
   }
   get textContent() { return this.text + this.children.map(child => child.textContent).join('') }
-  set textContent(value) { this.text = value }
+  set textContent(value) { this.text = value; this.children = [] }
   get isConnected() { return this.tagName === 'body' || Boolean(this.parentElement?.isConnected) }
   get firstElementChild() { return this.children[0] ?? null }
   get nextElementSibling() {
     return this.parentElement?.children[this.parentElement.children.indexOf(this) + 1] ?? null
   }
-  getAttribute(name) { return this.attributes[name] ?? null }
+  get previousElementSibling() {
+    return this.parentElement?.children[this.parentElement.children.indexOf(this) - 1] ?? null
+  }
+  getAttribute(name) {
+    if (this.attributes[name] !== undefined) return this.attributes[name]
+    if (name.startsWith('data-')) {
+      const key = name.slice(5).replace(/-([a-z])/g, (_, letter) => letter.toUpperCase())
+      return this.dataset[key] ?? null
+    }
+    return null
+  }
   setAttribute(name, value) { this.attributes[name] = value }
   appendChild(child) { return this.insertBefore(child, null) }
   insertBefore(child, before) {
@@ -182,6 +192,7 @@ test('mounts and saves a new provider with the current Chinese create label', as
     const record = fixture.record()
     assert.ok(record, 'current Chinese creation form should receive an inline editor')
     record.draft.userAgent = 'draft/1.0'
+    record.draft.editedHeaders = true
     record.dirty = true
     fixture.submit()
     await fixture.flush()
@@ -199,6 +210,7 @@ test('saving plugin headers preserves model capabilities changed in the native f
     await fixture.start()
     const record = fixture.record()
     record.draft.userAgent = 'headers-only/1.0'
+    record.draft.editedHeaders = true
     record.dirty = true
     fixture.profile.models = [{ id: 'alpha', name: 'Changed natively', input: ['text', 'image'], reasoningEfforts: { high: 'native-high' }, contextWindow: 9000 }]
     fixture.submit()
@@ -263,7 +275,7 @@ test('desktop discovery uses the connection RPC for draft headers, clearing, can
 test('plugin input and reasoning edits preserve each other and the native model fields', async () => {
   const fixture = await inlineFixture()
   const { helpers } = fixture
-  const provider = helpers.providerDrafts(fixture.namespace)[0]
+  const provider = helpers.providerDraft(fixture.namespace, 'relay')
   const native = [{ id: 'alpha', input: ['text', 'image'], reasoningEfforts: { high: 'native-high' }, contextWindow: 9000 }]
   const input = helpers.patchModel(provider, 'alpha', model => ({ ...model, inputMode: 'inherit' }))
   assert.deepEqual(helpers.mergeModelSettings(native, input.models), [{ id: 'alpha', reasoningEfforts: { high: 'native-high' }, contextWindow: 9000 }])
@@ -300,6 +312,356 @@ test('removing an earlier native model keeps plugin edits attached to the remain
   assert.equal(synced.models[0].id, 'beta')
   assert.equal(synced.models[0].editedInput, true)
   assert.equal(synced.models[0].inputMode, 'image')
+})
+
+function appendModelRow(container, { id, name, expanded = false, optionsLabel, modelIdLabel, nameLabel }) {
+  const entry = container.appendChild(new Element('div', '', { 'data-row-key': id || 'blank' }))
+  const modelRow = entry.appendChild(new Element('div'))
+  if (expanded) {
+    const idInput = modelRow.appendChild(new Element('input', '', { 'aria-label': `${modelIdLabel} ${optionsLabel.match(/\d+/)[0]}` }))
+    idInput.value = id
+    const nameInput = modelRow.appendChild(new Element('input', '', { 'aria-label': `${nameLabel} ${optionsLabel.match(/\d+/)[0]}` }))
+    nameInput.value = name ?? ''
+  } else {
+    const summary = modelRow.appendChild(new Element('div'))
+    summary.appendChild(new Element('span', id || modelIdLabel, id ? {} : { 'data-unnamed': 'true' }))
+    if (name) summary.appendChild(new Element('span', name))
+  }
+  modelRow.appendChild(new Element('button', '', { 'aria-label': optionsLabel }))
+  modelRow.appendChild(new Element('button', '', { 'aria-label': `Delete ${optionsLabel}` }))
+  return entry
+}
+
+async function modernFixture({
+  language = 'zh', withNewCard = false, nonConfigurableDiscovery = false, standalone = false,
+} = {}) {
+  const zh = language === 'zh'
+  const body = new Element('body')
+  const listeners = new Map()
+  const observers = new Set()
+  const roots = []
+  const document = {
+    body,
+    head: new Element('head'),
+    createElement: tag => new Element(tag),
+    querySelector: selector => body.querySelector(selector),
+    querySelectorAll: selector => body.querySelectorAll(selector),
+    addEventListener: (type, callback) => listeners.set(type, callback),
+    removeEventListener: type => listeners.delete(type),
+  }
+  let definition
+  globalThis.window = { __ModuleLoader__: { load: value => { definition = value } } }
+  globalThis.document = document
+  globalThis.MutationObserver = class {
+    constructor(callback) { this.callback = callback }
+    observe() { observers.add(this) }
+    disconnect() { observers.delete(this) }
+  }
+  await import(`../client.js?modern=${crypto.randomUUID()}`)
+  const React = {
+    Fragment: Symbol('Fragment'),
+    createElement(type, props, ...children) {
+      assert.notEqual(type, undefined, 'React component must be defined')
+      return { type, props: { ...props, children } }
+    },
+    useState: value => [typeof value === 'function' ? value() : value, () => {}],
+    useEffect() {},
+  }
+  const primitives = Object.fromEntries(['Button', 'Tooltip', 'IconPlusOutlineRegular', 'IconTrashOutlineRegular']
+    .map(name => [name, function Primitive() {}]))
+  const plugin = definition.factory(id => {
+    if (id === 'react') return React
+    if (id === 'react-dom/client') return { createRoot: point => {
+      const root = { point, render(element) { this.element = element }, unmount() {} }
+      roots.push(root)
+      return root
+    } }
+    if (id === '@deepseek-ai/dsh-client-ui-primitives') return primitives
+    throw new Error(`unexpected dependency: ${id}`)
+  })
+
+  // Mirrors Harness 0.3.0-rc.5 ModelsSection.tsx: h2 sits inside sectionHeader,
+  // provider editors render directly inside <li>, FoldSection uses button + div[hidden],
+  // and ModelRow folds rows into summary spans by default.
+  const section = body.appendChild(new Element('div'))
+  const sectionHeader = section.appendChild(new Element('div'))
+  sectionHeader.appendChild(new Element('h2', zh ? '模型' : 'Models'))
+  const list = section.appendChild(new Element('ul'))
+
+  const row = list.appendChild(new Element('li'))
+  const head = row.appendChild(new Element('div'))
+  head.appendChild(new Element('span', 'Relay'))
+  head.appendChild(new Element('span', zh ? '自定义' : 'Custom'))
+  const editor = row.appendChild(new Element('div'))
+  const modelSection = editor.appendChild(new Element('section', '', { 'aria-label': zh ? '模型' : 'Models' }))
+  modelSection.appendChild(new Element('button', zh ? '模型' : 'Models', { 'aria-expanded': 'false' }))
+  const modelBody = modelSection.appendChild(new Element('div'))
+  appendModelRow(modelBody, {
+    id: 'alpha', name: 'Alpha',
+    optionsLabel: `${zh ? '模型选项' : 'Model options'} 1`,
+    modelIdLabel: zh ? '模型 ID' : 'Model ID', nameLabel: zh ? '显示名称' : 'Display name',
+  })
+  appendModelRow(modelBody, {
+    id: 'beta', name: '',
+    optionsLabel: `${zh ? '模型选项' : 'Model options'} 2`,
+    modelIdLabel: zh ? '模型 ID' : 'Model ID', nameLabel: zh ? '显示名称' : 'Display name',
+  })
+  modelBody.appendChild(new Element('button', zh ? '添加模型' : 'Add model'))
+
+  const advanced = editor.appendChild(new Element('section', '', { 'aria-label': zh ? '高级设置' : 'Advanced settings' }))
+  advanced.appendChild(new Element('button', zh ? '高级设置' : 'Advanced settings', { 'aria-expanded': 'false' }))
+  const advancedBody = advanced.appendChild(new Element('div'))
+  for (const [label, value] of [
+    ['Display name', 'Relay'], [zh ? '显示名称' : 'Display name', 'Relay'],
+    [zh ? 'API 地址' : 'Base URL', 'https://relay.example/v1'],
+  ]) {
+    if (label === 'Display name' && zh) continue
+    const input = advancedBody.appendChild(new Element('input', '', { 'aria-label': label }))
+    input.value = value
+  }
+  const select = advancedBody.appendChild(new Element('select', '', { 'aria-label': zh ? 'API 协议' : 'API protocol' }))
+  select.value = 'openai-completions'
+  const footer = editor.appendChild(new Element('div'))
+  footer.appendChild(new Element('div'))
+  const actions = footer.appendChild(new Element('div'))
+  const cancelButton = actions.appendChild(new Element('button', zh ? '取消' : 'Cancel'))
+  const applyButton = actions.appendChild(new Element('button', zh ? '保存' : 'Apply'))
+
+  let customCreateButton
+  let customForm
+  if (withNewCard) {
+    const panel = section.appendChild(new Element('div', '', { role: 'tabpanel' }))
+    customForm = panel.appendChild(new Element('div'))
+    const pair = customForm.appendChild(new Element('div'))
+    const routeInput = pair.appendChild(new Element('input', '', { 'aria-label': 'Provider ID', placeholder: 'acme-gateway' }))
+    routeInput.value = 'new-relay'
+    const nameInput = pair.appendChild(new Element('input', '', { 'aria-label': zh ? '显示名称' : 'Display name' }))
+    nameInput.value = 'New Relay'
+    const proto = customForm.appendChild(new Element('select', '', { 'aria-label': zh ? 'API 协议' : 'API protocol' }))
+    proto.value = 'openai-completions'
+    const url = customForm.appendChild(new Element('input', '', { 'aria-label': zh ? 'API 地址' : 'Base URL' }))
+    url.value = 'https://new.example/v1'
+    appendModelRow(customForm, {
+      id: '', name: '',
+      optionsLabel: `${zh ? '模型选项' : 'Model options'} 1`,
+      modelIdLabel: zh ? '模型 ID' : 'Model ID', nameLabel: zh ? '显示名称' : 'Display name',
+    })
+    const customFooter = customForm.appendChild(new Element('div'))
+    customFooter.appendChild(new Element('div'))
+    const customActions = customFooter.appendChild(new Element('div'))
+    customActions.appendChild(new Element('button', zh ? '取消' : 'Cancel'))
+    customCreateButton = customActions.appendChild(new Element('button', zh ? '创建提供商' : 'Create provider'))
+  }
+
+  const modelA = { id: 'alpha', name: 'Alpha', input: ['text'], reasoningEfforts: { medium: 'medium' } }
+  const modelB = { id: 'beta', input: ['text'], reasoningEfforts: { high: 'high' } }
+  const profile = { displayName: 'Relay', api: 'openai-completions', models: [modelA, modelB] }
+  const namespace = { ns: 'llm-pi-ai', revision: 1, user: { providers: { relay: profile } }, value: { providers: { relay: profile } } }
+  const rowView = { ns: 'relay-row', revision: 17, user: { headers: { 'User-Agent': 'row/1.0' } }, value: {
+    ...profile, models: [modelA, { ...modelB, input: ['text', 'image'] }], compat: { supportsDeveloperRole: false },
+  } }
+  const mutations = []
+  const remote = {
+    llm: {
+      listConfigurableProviders: async () => ({ ok: true, value: [
+        { provider: 'relay', displayName: 'Relay', declared: true, settingsNs: standalone ? rowView.ns : namespace.ns,
+          settingsPath: standalone ? [] : ['providers', 'relay'] },
+      ] }),
+      discoverModels: async () => ({ ok: true, value: [{ id: 'native' }] }),
+    },
+    settings: {
+      describe: async () => ({ ok: true, value: { writable: true, namespaces: [namespace,
+        ...standalone ? [rowView] : [],
+        { ns: 'dsh-custom-provider-settings', revision: 3, value: { globalHeaders: {} } },
+      ] } }),
+      mutate: async (...args) => { mutations.push(args); return { ok: true, value: namespace } },
+    },
+    $on() { return () => {} },
+  }
+  if (nonConfigurableDiscovery) {
+    Object.defineProperty(remote.llm, 'discoverModels', { value: remote.llm.discoverModels, configurable: false })
+  }
+  const manager = plugin.__test.createInlineManager({ remote, t: key => key })
+  const flush = () => new Promise(resolve => setImmediate(resolve))
+  const notify = () => { for (const observer of [...observers]) observer.callback() }
+  return {
+    plugin: plugin.__test, namespace, profile, mutations, roots, manager, flush, notify,
+    applyButton, cancelButton, editor, customCreateButton, customForm, remote, rowView,
+    async start() {
+      assert.doesNotThrow(() => { this.dispose = manager.start() })
+      await flush()
+      return this
+    },
+    submit(button = applyButton) {
+      listeners.get('click')({ target: button, preventDefault() {}, stopImmediatePropagation() {} })
+    },
+    closeEditor(button = applyButton, onNativeSave) {
+      this.submit(button)
+      onNativeSave?.()
+      if (button === applyButton || button === cancelButton) editor.remove()
+      else customForm.remove()
+      notify()
+    },
+  }
+}
+
+test('Harness 0.3+ mounts on open provider cards, finds the global header slot, and reads folded model rows', async () => {
+  const fixture = await modernFixture()
+  try {
+    await fixture.start()
+    const record = fixture.roots.find(root => root.element?.props.record)?.element.props.record
+    assert.ok(record, 'open <li> ProviderEditor should receive the inline extension without <details>')
+    assert.deepEqual(record.draft.models.map(model => model.id), ['alpha', 'beta'])
+    assert.equal(record.draft.models[0].name, 'Alpha')
+    const global = fixture.roots.find(root => root.element?.props.save)
+    assert.ok(global, 'global header editor mounts even though h2 is wrapped in sectionHeader')
+    assert.ok(fixture.editor.querySelector('[data-dsh-custom-provider-settings]'))
+  } finally { fixture.dispose?.() }
+})
+
+test('Harness 0.3+ persists extension edits after native close and skips refused native saves', async () => {
+  const fixture = await modernFixture()
+  try {
+    await fixture.start()
+    const record = fixture.roots.find(root => root.element?.props.record).element.props.record
+    record.draft.userAgent = 'modern/1.0'
+    record.draft.editedHeaders = true
+    record.dirty = true
+    record.draft = fixture.plugin.patchModel(record.draft, 'beta', model => ({
+      ...model, inputMode: 'image', editedInput: true,
+    }))
+
+    // Native save refused: button enters and leaves its busy label while staying open.
+    fixture.submit()
+    fixture.applyButton.textContent = '保存中…'
+    fixture.notify()
+    await fixture.flush()
+    fixture.applyButton.textContent = '保存'
+    fixture.notify()
+    await fixture.flush()
+    assert.equal(record.pending, false)
+    assert.equal(fixture.roots.filter(root => root.element?.props.record).length, 1)
+    assert.equal(fixture.mutations.length, 0, 'refused native save must not write plugin fields')
+
+    // Native save commits and updates beta's native reasoning before closing the card.
+    fixture.closeEditor(fixture.applyButton, () => {
+      fixture.profile.models = [
+        { ...fixture.profile.models[0], reasoningEfforts: { high: 'native-high' } },
+        { ...fixture.profile.models[1], contextWindow: 7777 },
+      ]
+    })
+    await fixture.flush()
+    assert.equal(fixture.mutations.length, 1)
+    const ops = fixture.mutations[0][1]
+    assert.deepEqual(ops.find(op => op.path.at(-1) === 'headers').value, { 'User-Agent': 'modern/1.0' })
+    const models = ops.find(op => op.path.at(-1) === 'models').value
+    assert.deepEqual(models[0], { ...fixture.profile.models[0] }, 'untouched model keeps native edits')
+    assert.deepEqual(models[1], { ...fixture.profile.models[1], input: ['text', 'image'] })
+  } finally { fixture.dispose?.() }
+})
+
+test('Harness 0.3+ mounts the custom creation card and saves once the new route exists', async () => {
+  const fixture = await modernFixture({ withNewCard: true })
+  try {
+    await fixture.start()
+    const records = fixture.roots.filter(root => root.element?.props.record).map(root => root.element.props.record)
+    assert.equal(records.length, 2, 'existing editor and new custom card both mount without duplicates')
+    const createRecord = records.find(record => record.kind === 'new')
+    assert.ok(createRecord)
+    createRecord.draft.userAgent = 'new-card/1.0'
+    createRecord.draft.editedHeaders = true
+    createRecord.dirty = true
+    fixture.closeEditor(fixture.customCreateButton, () => {
+      const created = {
+        displayName: 'New Relay', api: 'openai-completions', baseURL: 'https://new.example/v1',
+        models: [{ id: 'brand-new', name: 'brand-new', contextWindow: 4096 }],
+      }
+      fixture.namespace.user.providers['new-relay'] = created
+      fixture.namespace.value.providers['new-relay'] = created
+    })
+    await fixture.flush()
+    assert.equal(fixture.mutations.length, 1)
+    assert.equal(fixture.mutations[0][1][0].value['User-Agent'], 'new-card/1.0')
+    assert.equal(fixture.mutations[0][0], 'llm-pi-ai')
+  } finally { fixture.dispose?.() }
+})
+
+test('inline manager survives a non-configurable remote.llm proxy', async () => {
+  const fixture = await modernFixture({ nonConfigurableDiscovery: true })
+  try {
+    await fixture.start()
+    assert.ok(fixture.roots.find(root => root.element?.props.record))
+  } finally { fixture.dispose?.() }
+})
+
+test('Harness 0.4 reads and patches the active standalone provider without touching a shadowed dictionary entry', async () => {
+  const fixture = await modernFixture({ standalone: true, language: 'en' })
+  try {
+    await fixture.start()
+    const record = fixture.roots.find(root => root.element?.props.record).element.props.record
+    assert.equal(record.draft.userAgent, 'row/1.0')
+    assert.equal(record.draft.models[1].inputMode, 'image')
+    assert.equal(record.draft.systemRole, true)
+    record.draft = { ...record.draft, userAgent: '', editedHeaders: true }
+    record.dirty = true
+    fixture.closeEditor(fixture.applyButton, () => {
+      fixture.rowView.revision++
+      fixture.rowView.user.compat = { supportsDeveloperRole: true }
+      fixture.rowView.user.reasoning = 'high'
+    })
+    await fixture.flush()
+    assert.deepEqual(fixture.mutations, [['relay-row', [{ op: 'unset', path: ['headers'] }], 18]])
+  } finally { fixture.dispose?.() }
+})
+
+test('Harness 0.4 reads folded model rows and applies edits on the English settings page', async () => {
+  const fixture = await modernFixture({ language: 'en' })
+  try {
+    await fixture.start()
+    assert.ok(fixture.roots.some(root => root.element?.props.save))
+    const record = fixture.roots.find(root => root.element?.props.record).element.props.record
+    record.draft = { ...record.draft, models: [], editedHeaders: true, userAgent: 'localized/1' }
+    record.dirty = true
+    fixture.closeEditor()
+    await fixture.flush()
+    assert.deepEqual(record.draft.models.map(model => model.id), ['alpha', 'beta'])
+    assert.deepEqual(fixture.mutations[0][1], [
+      { op: 'set', path: ['providers', 'relay', 'headers'], value: { 'User-Agent': 'localized/1' } },
+    ])
+  } finally { fixture.dispose?.() }
+})
+
+test('a native validation refusal followed by Cancel discards the draft, including on a standalone row', async () => {
+  const fixture = await modernFixture({ standalone: true })
+  try {
+    await fixture.start()
+    const record = fixture.roots.find(root => root.element?.props.record).element.props.record
+    record.draft = { ...record.draft, userAgent: 'discard/1', editedHeaders: true }
+    record.dirty = true
+    fixture.submit()
+    fixture.closeEditor(fixture.cancelButton)
+    await fixture.flush()
+    assert.deepEqual(fixture.mutations, [])
+  } finally { fixture.dispose?.() }
+})
+
+test('a corrected retry only writes the edited standalone model and keeps native changes', async () => {
+  const fixture = await modernFixture({ standalone: true })
+  try {
+    await fixture.start()
+    const record = fixture.roots.find(root => root.element?.props.record).element.props.record
+    record.dirty = true
+    record.draft = { ...record.draft, editedHeaders: true, userAgent: 'abandoned/1' }
+    fixture.submit()
+    record.draft = fixture.plugin.patchModel(record.initial, 'beta', model => ({ ...model, inputMode: 'text' }))
+    fixture.closeEditor(fixture.applyButton, () => {
+      fixture.rowView.user.models = [{ id: 'alpha' }, { id: 'beta', contextWindow: 8192, input: ['text', 'image'] }]
+    })
+    await fixture.flush()
+    assert.deepEqual(fixture.mutations, [['relay-row', [{
+      op: 'set', path: ['models'], value: [{ id: 'alpha' }, { id: 'beta', contextWindow: 8192, input: ['text'] }],
+    }], 17]])
+  } finally { fixture.dispose?.() }
 })
 
 test('registers the Web client and builds provider settings without touching secrets', async () => {
@@ -340,7 +702,7 @@ test('registers the Web client and builds provider settings without touching sec
     'claude-code/0.1.0',
     'Kilo-Code/1.0',
   ])
-  const drafts = helpers.providerDrafts({
+  const draft = helpers.providerDraft({
     revision: 4,
     value: {
       providers: {
@@ -362,20 +724,20 @@ test('registers the Web client and builds provider settings without touching sec
         },
       },
     },
-  })
-  assert.equal(drafts.length, 1)
-  assert.equal(drafts[0].userAgent, 'relay/1.0')
-  assert.deepEqual(drafts[0].headers.map(({ name, value }) => ({ name, value })), [
+  }, 'relay')
+  assert.equal(draft.userAgent, 'relay/1.0')
+  assert.deepEqual(draft.headers.map(({ name, value }) => ({ name, value })), [
     { name: 'X-Tenant', value: 'demo' },
   ])
-  assert.equal(drafts[0].defaultEffort, 'high')
-  assert.equal(drafts[0].systemRole, true)
-  assert.equal(drafts[0].models[0].inputMode, 'image')
+  assert.equal(draft.defaultEffort, 'high')
+  assert.equal(draft.systemRole, true)
+  assert.equal(draft.models[0].inputMode, 'image')
 
   const configured = {
-    ...drafts[0],
+    ...draft,
+    editedHeaders: true, editedDefaultEffort: true, editedThinkingFormat: true, editedSystemRole: true,
     models: [{
-      ...drafts[0].models[0],
+      ...draft.models[0],
       mode: 'custom',
       efforts: { low: 'low', medium: 'medium', high: 'high' },
       editedInput: true,
@@ -639,5 +1001,57 @@ test('plugin.apply safely loads when connection.api is undefined (Harness 0.1.5-
   // Clean up all effects
   for (const disposer of effects) {
     if (typeof disposer === 'function') disposer()
+  }
+})
+
+test('Gemini offers only native reasoning levels, fixed wire values and supported defaults', async () => {
+  const { helpers } = await inlineFixture()
+  let provider = {
+    id: 'relay', api: 'google-generative-ai', headers: [], userAgent: '', defaultEffort: 'max',
+    models: [helpers.modelState({ id: 'alpha', reasoningEfforts: { low: 'low', max: 'max' } })],
+  }
+  const render = () => {
+    const editor = helpers.ModelEditor({
+      provider, model: provider.models[0], writable: true, busy: false, t: key => key,
+      updateProvider: (_, update) => { provider = update(provider) },
+    })
+    const elements = node => node?.props ? [node, ...node.props.children.flat().flatMap(elements)] : []
+    return elements(editor)
+  }
+  assert.deepEqual(helpers.commonLevels(provider), ['low'])
+  assert.equal(helpers.validateProvider({ ...provider, editedDefaultEffort: true }).key, 'validationDefault')
+  render().find(node => node.props.children.includes('fullPreset')).props.onClick()
+  const levels = ['minimal', 'low', 'medium', 'high', 'xhigh']
+  assert.deepEqual(helpers.commonLevels(provider), levels)
+  assert.deepEqual(provider.models[0].efforts, Object.fromEntries(levels.map(level => [level, level])))
+  assert.equal(provider.defaultEffort, '')
+  assert.equal(provider.editedDefaultEffort, true)
+  assert.equal(helpers.validateProvider(provider), undefined)
+  const controls = render()
+  assert.equal(controls.filter(node => node.props.type === 'checkbox').length, 5)
+  const wires = controls.filter(node => node.props.type === 'text')
+  assert.deepEqual(wires.map(node => node.props.value), levels)
+  assert.ok(wires.every(node => node.props.disabled))
+
+  provider.api = 'openai-completions'
+  const openai = render()
+  assert.equal(openai.filter(node => node.props.type === 'checkbox').length, 7)
+  assert.ok(openai.filter(node => node.props.type === 'text').every(node => !node.props.disabled))
+})
+
+test('Gemini rejects incompatible reasoning edits after protocol changes without blocking unrelated changes', async () => {
+  const { helpers } = await inlineFixture()
+  const provider = {
+    id: 'relay', api: 'google-generative-ai', headers: [], userAgent: 'test/1', defaultEffort: 'max',
+    models: [helpers.modelState({ id: 'alpha', reasoningEfforts: { max: 'legacy' } })],
+  }
+  assert.equal(helpers.validateProvider(provider), undefined)
+  const input = helpers.patchModel(provider, 'alpha', model => ({ ...model, inputMode: 'image' }))
+  assert.equal(input.defaultEffort, 'max')
+  assert.equal(helpers.validateProvider(input), undefined)
+  for (const efforts of [{ off: null, low: 'low' }, { max: 'max' }, { high: 'custom' }]) {
+    const edited = helpers.patchModel(provider, 'alpha', model => ({ ...model, efforts }))
+    assert.deepEqual(helpers.validateProvider(edited), { model: 'alpha', key: 'validationGemini' })
+    assert.equal(helpers.validateProvider({ ...edited, api: 'openai-completions' }), undefined)
   }
 })
